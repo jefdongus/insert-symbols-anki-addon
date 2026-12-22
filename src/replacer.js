@@ -2,12 +2,11 @@
  * Javascript code that performs symbol replacement. insert_symbols.py adds 
  * this script to each Anki editor's WebView after setting the symbol list.
  * 
- * This version is compatible with Anki versions 2.1.41 and newer.
+ * This version is compatible with Anki versions 2.1.41 and newer (including
+ * Anki 26+ SvelteKit NewEditor).
  */
 
 var insert_symbols = new function () {
-
-    const SETUP_TIMEOUT = 500;  // To prevent our code trying to add listeners before HTML is ready
 
     const KEY_SPACE = 32;
     const KEY_ENTER = 13;
@@ -17,6 +16,74 @@ var insert_symbols = new function () {
 
     this.setMatchList = function (str) {
         matchList = JSON.parse(str);
+    }
+
+    // DOM / Shadow DOM Helpers:
+    //----------------------------------
+
+    function getDeepActiveElement() {
+        var el = document.activeElement;
+        while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+            el = el.shadowRoot.activeElement;
+        }
+        return el;
+    }
+
+    function getEventTargetNode(evt) {
+        if (evt && typeof evt.composedPath === "function") {
+            var path = evt.composedPath();
+            if (path && path.length > 0) {
+                return path[0];
+            }
+        }
+        return evt ? evt.target : null;
+    }
+
+    function isInEditableField(evt) {
+        var cur = getEventTargetNode(evt);
+        while (cur) {
+            if (cur.nodeType === 1) {
+                if (cur.classList && cur.classList.contains("CodeMirror")) {
+                    return false;
+                }
+                if (
+                    cur.tagName === "ANKI-EDITABLE" ||
+                    cur.isContentEditable ||
+                    (typeof cur.getAttribute === "function" && cur.getAttribute("contenteditable") === "true")
+                ) {
+                    return true;
+                }
+            }
+            if (cur.parentNode) {
+                cur = cur.parentNode;
+            } else if (cur.host) {
+                cur = cur.host;
+            } else {
+                cur = null;
+            }
+        }
+        return false;
+    }
+
+    function getEventRoot(evt) {
+        var target = getEventTargetNode(evt);
+        if (target && typeof target.getRootNode === "function") {
+            return target.getRootNode();
+        }
+        var active = getDeepActiveElement();
+        if (active && typeof active.getRootNode === "function") {
+            return active.getRootNode();
+        }
+        return document;
+    }
+
+    function isWhitespaceEvent(evt) {
+        return (
+            evt.which === KEY_SPACE ||
+            evt.which === KEY_ENTER ||
+            evt.key === " " ||
+            evt.key === "Enter"
+        );
     }
 
     // Keypress Handling:
@@ -37,13 +104,16 @@ var insert_symbols = new function () {
      * defer to keyup for everything else. It works for the most part.
      */
     this.onKeyDown = function (evt) {
-        // Disable CTRL commands from triggering replacement:
-        if (evt.ctrlKey) {
+        // Disable CTRL / Meta / Alt commands from triggering replacement:
+        if (evt.ctrlKey || evt.metaKey || evt.altKey) {
+            return;
+        }
+        if (!isInEditableField(evt)) {
             return;
         }
 
-        if (evt.which == KEY_SPACE || evt.which == KEY_ENTER) {
-            checkForReplacement(evt.currentTarget.getRootNode(), true);
+        if (isWhitespaceEvent(evt)) {
+            checkForReplacement(getEventRoot(evt), true);
         } else {
             shouldCheckOnKeyup = true;
         }
@@ -52,57 +122,37 @@ var insert_symbols = new function () {
     this.onKeyUp = function (evt) {
         if (shouldCheckOnKeyup) {
             shouldCheckOnKeyup = false;
-            checkForReplacement(evt.currentTarget.getRootNode(), false);
+            if (!isInEditableField(evt)) {
+                return;
+            }
+            checkForReplacement(getEventRoot(evt), false);
         }
     }
 
     /**
-     * Add event handlers to Editor key events. Setup only needs to be 
-     * performed when the editor is first created.
+     * Attach idempotent document-level capture listeners so keystrokes are
+     * handled across Light DOM (Anki 26+ NewEditor), Shadow DOM (2.1.50-25.x),
+     * dynamically expanded fields, note switches, and Reviewer editable fields.
      */
-
-    // For Anki 2.1.41 - 2.1.49
-    this.addListenersV1 =  function() {
-        forEditorField([], (field) => {
-            if (!field.hasAttribute("has-type-symbols")) {
-                field.editingArea.editable.addEventListener("keydown", this.onKeyDown)
-                field.editingArea.editable.addEventListener("keyup", this.onKeyUp)
-                field.setAttribute("has-type-symbols", "")
+    if (!window._insSymDocListenersAttached) {
+        window._insSymDocListenersAttached = true;
+        document.addEventListener("keydown", function (evt) {
+            if (window.insert_symbols && typeof window.insert_symbols.onKeyDown === "function") {
+                window.insert_symbols.onKeyDown(evt);
             }
-        })
-    }
-
-    // For Anki 2.1.50+
-    this.addListenersV2 =  function() {
-        setTimeout(() => {
-            editorFields = document.getElementsByClassName("rich-text-editable");
-
-            for (field of editorFields) {
-                if (field.shadowRoot !== undefined) {
-                    if (!field.hasAttribute("has-type-symbols")) {
-                        field.shadowRoot.addEventListener("keydown", this.onKeyDown);
-                        field.shadowRoot.addEventListener("keyup", this.onKeyUp);
-                        field.setAttribute("has-type-symbols", "");
-                    }
-                }
+        }, true);
+        document.addEventListener("keyup", function (evt) {
+            if (window.insert_symbols && typeof window.insert_symbols.onKeyUp === "function") {
+                window.insert_symbols.onKeyUp(evt);
             }
-        }, SETUP_TIMEOUT);   
-    }
-
-    if (typeof forEditorField !== 'undefined') {
-        this.addListenersV1();
-    } else {
-        this.addListenersV2();
+        }, true);
     }
 
     /**
-     * Add event handlers to Reviewer key events to extend functionality to
-     * "Edit Field During Review" plugin. This needs to be called each time
-     * a question/answer is shown since that is when fields are made editable.
+     * Kept for backwards compatibility with insert_symbols.py reviewer hook.
+     * Document-level capture listeners already cover [contenteditable] fields.
      */
     this.setupReviewerKeyEvents = function () {
-        $("[contenteditable]").keydown(this.onKeyDown);
-        $("[contenteditable]").keyup(this.onKeyUp);
     }
 
     // Pattern Matching:
@@ -114,8 +164,13 @@ var insert_symbols = new function () {
      * current Node.
      */
     function checkForReplacement(root, isWhitespacePressed) {
-        var sel = root.getSelection();
-        if (sel.isCollapsed) {
+        var sel = (root && typeof root.getSelection === "function")
+            ? root.getSelection()
+            : null;
+        if (!sel || sel.rangeCount === 0) {
+            sel = window.getSelection();
+        }
+        if (sel && sel.isCollapsed && sel.focusNode) {
             var text = sel.focusNode.textContent;
             var cursorPos = sel.focusOffset;
             //debugDiv(sel.focusNode.textContent);
@@ -144,15 +199,18 @@ var insert_symbols = new function () {
      *   treated as raw HTML.
      */
     function matchesKeyword(text, endIndex, isWhitespacePressed) {
-        for (var i = 0, k; i < matchList.length; i++) {
-            triggerOnSpace = (matchList[i].f == 0);
+        if (!matchList || !text) {
+            return { "val": null, "keylen": 0, "html": false };
+        }
+        for (var i = 0; i < matchList.length; i++) {
+            var triggerOnSpace = (matchList[i].f == 0);
 
             // Skip entries that trigger only when whitespace is inputted:
             if (triggerOnSpace && !isWhitespacePressed) {
                 continue;
             }
 
-            key = matchList[i].key;
+            var key = matchList[i].key;
             var startIndex = endIndex - key.length;
 
             // Check if there is a match:
@@ -192,7 +250,7 @@ var insert_symbols = new function () {
         }
 
         // Insert new symbol:
-        command = isHTML ? "insertHTML" : "insertText";
+        var command = isHTML ? "insertHTML" : "insertText";
         document.execCommand(command, false, newText);
     }
 }

@@ -71,7 +71,7 @@ def _load_JS(webview: EditorWebView):
     into the given WebView.
     """
     js_path = os.path.join(ADDON_PATH, JS_FILE)
-    with open(js_path, 'r') as js_file:
+    with open(js_path, 'r', encoding='utf-8') as js_file:
         js = js_file.read()
         webview.eval(js)
         _update_JS(webview)
@@ -82,11 +82,18 @@ def update_symbols():
     updated. It updates the symbolList for every editor that is open.
     """
 
-    for editor in ins_sym_webview_owners['editors']:
-        _update_JS(editor.web)
+    for editor in list(ins_sym_webview_owners['editors']):
+        try:
+            _update_JS(editor.web)
+        except RuntimeError:
+            if editor in ins_sym_webview_owners['editors']:
+                ins_sym_webview_owners['editors'].remove(editor)
 
     if ins_sym_webview_owners['reviewer']:
-        _update_JS(ins_sym_webview_owners['reviewer'].web)
+        try:
+            _update_JS(ins_sym_webview_owners['reviewer'].web)
+        except RuntimeError:
+            ins_sym_webview_owners['reviewer'] = None
 
     ins_sym_replacer.update_list(ins_sym_manager.get_match_list())
 
@@ -181,7 +188,12 @@ def _setup_hooks():
     """
 
     gui_hooks.editor_did_load_note.append(on_editor_load_note)
+    if hasattr(gui_hooks, 'editor_did_init'):
+        gui_hooks.editor_did_init.append(on_editor_load_note)
     Editor.cleanup = wrap(Editor.cleanup, on_editor_cleanup, 'before')
+    NewEditor = getattr(aqt.editor, 'NewEditor', None)
+    if NewEditor and hasattr(NewEditor, 'cleanup'):
+        NewEditor.cleanup = wrap(NewEditor.cleanup, on_editor_cleanup, 'before')
 
     Browser.__init__ = wrap(Browser.__init__, on_browser_init, 'after')
 
